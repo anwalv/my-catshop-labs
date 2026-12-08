@@ -33,4 +33,6 @@ runs:
       working-directory: ${{ inputs.app_dir }}
       env:
         REQUIREMENTS: ${{ inputs.requirements }}
-      run: pip install -r "$REQUIREMENTS"
+      run: |
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        python -m pip install --user -r "$REQUIREMENTS"
