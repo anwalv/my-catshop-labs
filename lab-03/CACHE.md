@@ -4,7 +4,7 @@ Two caches, both in the GitHub Actions cache of this repository:
 
 | cache | where | key |
 |---|---|---|
-| dependencies (pip downloads) | `actions/cache` in `_build-and-test.yml` (test job) and `_qa.yml` | `pip-<os>-py<version>-<hashFiles(requirements*.txt)>`, fallback `pip-<os>-py<version>-` |
+| dependencies (installed packages in `~/.local` + pip downloads) | `actions/cache` in `_build-and-test.yml` (test job) and `_qa.yml` | `deps-<os>-py<version>-<hashFiles(requirements*.txt)>`, fallback `deps-<os>-py<version>-` |
 | Docker layers | `cache-from` / `cache-to: type=gha,mode=max` in `_build-and-test.yml` | one `scope` per Python version (`catshop-py3.12`, `catshop-py3.11`) |
 
 ## Measurements
