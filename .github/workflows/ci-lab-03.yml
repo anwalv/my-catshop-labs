@@ -60,10 +60,11 @@ jobs:
           echo "${IMAGE_DIGEST}" > published.txt
           cat published.txt
           {
-            echo "### Passed QA, commit this line as lab-03/published.txt"
-            echo '```'
-            echo "${IMAGE_DIGEST}"
-            echo '```'
+            echo "### Passed QA"
+            echo ""
+            echo "| file | line to commit |"
+            echo "|---|---|"
+            echo "| \`lab-03/published.txt\` | \`${IMAGE_DIGEST}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload published.txt
