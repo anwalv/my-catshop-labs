@@ -1,0 +1,56 @@
+name: Lab 03 - CI
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "lab-03/**"
+      - ".github/workflows/ci-lab-03.yml"
+      - ".github/workflows/_build-and-test.yml"
+      - ".github/actions/**"
+  pull_request:
+    paths:
+      - "lab-03/**"
+      - ".github/workflows/ci-lab-03.yml"
+      - ".github/workflows/_build-and-test.yml"
+      - ".github/actions/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  py312:
+    name: Python 3.12
+    uses: ./.github/workflows/_build-and-test.yml
+    with:
+      python_version: "3.12"
+
+  py311:
+    name: Python 3.11
+    uses: ./.github/workflows/_build-and-test.yml
+    with:
+      python_version: "3.11"
+
+  report:
+    name: Report built images
+    needs: [py312, py311]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Read back what the reusable workflow returned
+        env:
+          TAG_312: ${{ needs.py312.outputs.image_tag }}
+          ID_312: ${{ needs.py312.outputs.image_id }}
+          TAG_311: ${{ needs.py311.outputs.image_tag }}
+          ID_311: ${{ needs.py311.outputs.image_id }}
+        run: |
+          echo "Python 3.12 -> ${TAG_312} (${ID_312})"
+          echo "Python 3.11 -> ${TAG_311} (${ID_311})"
+          {
+            echo "### Images built"
+            echo "| call | image tag | image id |"
+            echo "|---|---|---|"
+            echo "| py312 | \`${TAG_312}\` | \`${ID_312}\` |"
+            echo "| py311 | \`${TAG_311}\` | \`${ID_311}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          test -n "${TAG_312}" && test -n "${TAG_311}"

@@ -1,0 +1,36 @@
+name: Set up Python and install dependencies
+description: The two steps every lab-02 job repeated, packed once. Runs inside the calling job.
+
+inputs:
+  python_version:
+    description: Python version to install
+    required: true
+  app_dir:
+    description: Folder that holds the requirements file
+    required: false
+    default: lab-03
+  requirements:
+    description: Requirements file, relative to app_dir
+    required: false
+    default: requirements-dev.txt
+
+outputs:
+  python_path:
+    description: Path to the python interpreter that was installed
+    value: ${{ steps.python.outputs.python-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python ${{ inputs.python_version }}
+      id: python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python_version }}
+
+    - name: Install test dependencies
+      shell: bash
+      working-directory: ${{ inputs.app_dir }}
+      env:
+        REQUIREMENTS: ${{ inputs.requirements }}
+      run: pip install -r "$REQUIREMENTS"
