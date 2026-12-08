@@ -48,6 +48,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache pip downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-py${{ inputs.python_version }}-${{ hashFiles(format('{0}/requirements*.txt', inputs.app_dir)) }}
+          restore-keys: |
+            pip-${{ runner.os }}-py${{ inputs.python_version }}-
+
       - name: Set up Python and install dependencies
         uses: ./.github/actions/setup-python-deps
         with:
@@ -106,6 +114,8 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           load: ${{ !inputs.push }}
           push: ${{ inputs.push }}
+          cache-from: type=gha,scope=catshop-py${{ inputs.python_version }}
+          cache-to: type=gha,mode=max,scope=catshop-py${{ inputs.python_version }}
 
       - name: Compose the digest reference
         id: ref
