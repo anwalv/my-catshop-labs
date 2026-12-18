@@ -1,0 +1,42 @@
+name: Terraform deploy
+description: Init one Terraform root against its own state, plan it, and apply that plan when asked
+
+inputs:
+  root:
+    description: Folder of the Terraform root
+    required: true
+  address:
+    description: State address from catshop-state
+    required: true
+  lock_address:
+    description: Lock address from catshop-state
+    required: true
+  apply:
+    description: "true applies the plan, anything else only shows it"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: terraform init
+      shell: bash
+      working-directory: ${{ inputs.root }}
+      env:
+        ADDRESS: ${{ inputs.address }}
+        LOCK_ADDRESS: ${{ inputs.lock_address }}
+      run: |
+        terraform init -no-color -reconfigure \
+          -backend-config="address=$ADDRESS" \
+          -backend-config="lock_address=$LOCK_ADDRESS" \
+          -backend-config="unlock_address=$LOCK_ADDRESS"
+
+    - name: terraform plan
+      shell: bash
+      working-directory: ${{ inputs.root }}
+      run: terraform plan -no-color -out tfplan
+
+    - name: terraform apply
+      if: inputs.apply == 'true'
+      shell: bash
+      working-directory: ${{ inputs.root }}
+      run: terraform apply -no-color tfplan

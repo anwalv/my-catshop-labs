@@ -1,0 +1,27 @@
+server {
+    listen 80;
+
+    # Docker's DNS: names are looked up per request, so this starts before any environment exists
+    resolver 127.0.0.11 valid=5s;
+
+    location = /health {
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+%{ for env in environments ~}
+
+    location /${env}/ {
+        set $upstream ${env}-proxy;
+        rewrite ^/${env}/(.*)$ /$1 break;
+        proxy_pass http://$upstream;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Request-ID $request_id;
+        proxy_connect_timeout 2s;
+    }
+%{ endfor ~}
+
+    location / {
+        return 404;
+    }
+}
