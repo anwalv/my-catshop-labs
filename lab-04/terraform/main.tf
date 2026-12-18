@@ -4,7 +4,7 @@ terraform {
   required_providers {
     docker = {
       source  = "kreuzwerker/docker"
-      version = "3.0.2"
+      version = "3.9.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -70,6 +70,11 @@ resource "docker_container" "db" {
     name    = docker_network.app.name
     aliases = ["db"]
   }
+
+  # the server's docker daemon sets log_opts, not this file
+  lifecycle {
+    ignore_changes = [log_opts]
+  }
 }
 
 resource "docker_container" "web" {
@@ -87,6 +92,11 @@ resource "docker_container" "web" {
 
   networks_advanced {
     name = docker_network.app.name
+  }
+
+  # the server's docker daemon sets log_opts, not this file
+  lifecycle {
+    ignore_changes = [log_opts]
   }
 }
 
@@ -108,5 +118,10 @@ resource "docker_container" "proxy" {
 
   networks_advanced {
     name = docker_network.app.name
+  }
+
+  # the server's docker daemon sets log_opts, not this file
+  lifecycle {
+    ignore_changes = [log_opts]
   }
 }
