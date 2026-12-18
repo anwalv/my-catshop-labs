@@ -1,0 +1,1 @@
+ghcr.io/anwalv/catshop-lab-03@sha256:62397d0db826ac566100a2424ea1cd06b111814fcc6a2713c33fdb04662c5874
