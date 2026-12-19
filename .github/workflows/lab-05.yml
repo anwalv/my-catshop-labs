@@ -67,6 +67,7 @@ jobs:
         with:
           context: lab-05/app
           push: true
+          provenance: false
           tags: ${{ steps.meta.outputs.repo }}:sha-${{ github.sha }}
           build-args: GIT_SHA=${{ github.sha }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -178,7 +179,6 @@ jobs:
   prod:
     name: Prod
     needs: [resolve, integration]
-    # prod's protection rule would stop even a plan, so a pull request never asks for it
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     environment:

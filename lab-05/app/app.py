@@ -11,21 +11,36 @@ it. So this file's job is to make that difference visible:
     /version   WHICH BYTES        the digest this image was deployed as
     /visits    OUR state          a counter, in this environment's own database
     /cats      the shop           the catalogue, with this environment's greeting
+    /metrics   HOW IT IS DOING    requests, errors and latency of this one copy
 
 Nothing here reads a file to decide how to behave and nothing here knows the
 name of a machine. Everything comes from the environment, which is the whole
 reason one image can be two environments.
 
-Do not change this file in lab 5. Lab 6 changes it, and that is lab 6.
+Changed in lab 6: metrics, JSON logs and request ids.
 """
 import hashlib
 import json
+import logging
 import os
+import re
 import socket
+import sys
 import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, cli, g, has_request_context, jsonify, request
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Histogram,
+    disable_created_metrics,
+    generate_latest,
+)
+from werkzeug.exceptions import HTTPException
 
 app = Flask(__name__)
 
@@ -102,6 +117,94 @@ def config_hash():
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
+# ── logs ─────────────────────────────────────────────────────────────────────
+class JSONFormatter(logging.Formatter):
+    def format(self, record):
+        line = {
+            "time": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+            "level": record.levelname.lower(),
+            "message": record.getMessage(),
+            "env": APP_ENV,
+        }
+        if has_request_context():
+            line["request_id"] = g.get("request_id")
+        line.update(getattr(record, "fields", {}))
+        if record.exc_info:
+            line["traceback"] = self.formatException(record.exc_info)
+        return json.dumps(line)
+
+
+_handler = logging.StreamHandler(sys.stdout)
+_handler.setFormatter(JSONFormatter())
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL.upper(), logging.INFO), handlers=[_handler]
+)
+logging.getLogger("werkzeug").setLevel(logging.ERROR)
+cli.show_server_banner = lambda *args: None
+log = logging.getLogger("catshop")
+
+
+# ── metrics ──────────────────────────────────────────────────────────────────
+disable_created_metrics()
+REGISTRY = CollectorRegistry()
+REQUESTS = Counter(
+    "app_requests_total", "Requests answered", ["route", "status"], registry=REGISTRY
+)
+ERRORS = Counter("app_errors_total", "Requests answered with a 5xx", registry=REGISTRY)
+LATENCY = Histogram(
+    "app_request_seconds",
+    "Seconds spent answering a request",
+    ["route"],
+    buckets=(0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 3),
+    registry=REGISTRY,
+)
+
+PROBES = {"/health", "/metrics"}
+REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+@app.before_request
+def start_request():
+    g.started = time.perf_counter()
+    given = request.headers.get("X-Request-ID", "")
+    g.request_id = given if REQUEST_ID.fullmatch(given) else uuid.uuid4().hex
+
+
+@app.after_request
+def finish_request(response):
+    seconds = time.perf_counter() - g.started
+    route = request.url_rule.rule if request.url_rule else "unmatched"
+    REQUESTS.labels(route, response.status_code).inc()
+    if response.status_code >= 500:
+        ERRORS.inc()
+    if route not in PROBES:
+        LATENCY.labels(route).observe(seconds)
+    response.headers["X-Request-ID"] = g.request_id
+    log.log(
+        logging.DEBUG if route in PROBES else logging.INFO,
+        "request finished",
+        extra={
+            "fields": {
+                "method": request.method,
+                "path": request.path,
+                "route": route,
+                "status": response.status_code,
+                "ms": round(seconds * 1000, 2),
+                "forwarded_for": request.headers.get("X-Forwarded-For"),
+            }
+        },
+    )
+    return response
+
+
+@app.errorhandler(Exception)
+def unhandled(exc):
+    if isinstance(exc, HTTPException):
+        return exc
+    log.exception("unhandled error")
+    return jsonify(error="internal error", request_id=g.request_id), 500
+
+
 # ── storage ──────────────────────────────────────────────────────────────────
 def _db():
     import psycopg
@@ -118,12 +221,14 @@ def init_db():
                     "CREATE TABLE IF NOT EXISTS visits ("
                     "  id serial PRIMARY KEY, at timestamptz DEFAULT now())"
                 )
-            print(f"db ready after {attempt} attempt(s)", flush=True)
+            log.info("db ready", extra={"fields": {"attempt": attempt}})
             return True
         except Exception as exc:  # noqa: BLE001 — any driver error means "not yet"
-            print(f"db not ready ({attempt}/{DB_RETRIES}): {exc}", flush=True)
+            log.warning(
+                "db not ready", extra={"fields": {"attempt": attempt, "error": str(exc)}}
+            )
             time.sleep(1)
-    print("giving up on the database — /visits will answer 503", flush=True)
+    log.error("giving up on the database, /visits will answer 503")
     return False
 
 
@@ -142,6 +247,12 @@ def bump_file():
 
 
 # ── routes ───────────────────────────────────────────────────────────────────
+@app.get("/metrics")
+def metrics():
+    """This copy's own numbers. The other copy has different ones."""
+    return Response(generate_latest(REGISTRY), content_type=CONTENT_TYPE_LATEST)
+
+
 @app.get("/health")
 def health():
     """Liveness. Says nothing about the database, on purpose."""
@@ -171,6 +282,7 @@ def ready():
                 conn.execute("SELECT 1")
         return jsonify(ready=True, **body)
     except Exception as exc:  # noqa: BLE001
+        log.error("database check failed", extra={"fields": {"error": str(exc)[:200]}})
         return jsonify(ready=False, error=str(exc)[:200], **body), 503
 
 
@@ -197,8 +309,10 @@ def visits():
     """This environment's own state, in this environment's own database."""
     try:
         n = bump_db() if DATABASE_URL else bump_file()
+        log.info("visit counted", extra={"fields": {"visits": n}})
         return jsonify(visits=n, store="postgres" if DATABASE_URL else "file", env=APP_ENV)
     except Exception as exc:  # noqa: BLE001
+        log.error("visit not counted", extra={"fields": {"error": str(exc)[:200]}})
         return jsonify(error=str(exc)[:200], store="postgres" if DATABASE_URL else "file"), 503
 
 
@@ -207,6 +321,7 @@ def cats():
     """The shop. Paged by a number the environment chose."""
     page = max(1, int(request.args.get("page", "1")))
     start = (page - 1) * CATS_PER_PAGE
+    log.info("catalogue page served", extra={"fields": {"page": page}})
     return jsonify(
         greeting=CAT_GREETING,
         env=APP_ENV,
@@ -221,10 +336,15 @@ if __name__ == "__main__":
     if DATABASE_URL:
         init_db()
     port = int(os.environ.get("PORT", "8080"))
-    print(
-        f"catshop up on {port} env={APP_ENV} config={config_hash()} "
-        f"store={'postgres' if DATABASE_URL else COUNTER_FILE}",
-        flush=True,
+    log.info(
+        "catshop up",
+        extra={
+            "fields": {
+                "port": port,
+                "config": config_hash(),
+                "store": "postgres" if DATABASE_URL else "file",
+            }
+        },
     )
     # Threaded, single process. One process is why a counter in memory is a
     # counter, which matters the moment lab 6 adds one.
