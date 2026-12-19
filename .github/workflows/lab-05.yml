@@ -1,0 +1,222 @@
+name: lab 5
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "lab-05/**"
+      - "!lab-05/**/*.md"
+      - ".github/workflows/lab-05.yml"
+      - ".github/actions/terraform-deploy/**"
+  pull_request:
+    paths:
+      - "lab-05/**"
+      - "!lab-05/**/*.md"
+      - ".github/workflows/lab-05.yml"
+      - ".github/actions/terraform-deploy/**"
+  workflow_dispatch:
+    inputs:
+      clear_space:
+        description: "Remove every container in my space first (lab 4 holds the port)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  TF_CLI_ARGS_plan: "-parallelism=2 -lock-timeout=5m"
+  TF_CLI_ARGS_apply: "-parallelism=2 -lock-timeout=5m"
+
+jobs:
+  build:
+    name: Build image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      repo: ${{ steps.meta.outputs.repo }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name
+        id: meta
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: echo "repo=ghcr.io/${OWNER,,}/catshop-lab-05" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: lab-05/app
+          push: true
+          tags: ${{ steps.meta.outputs.repo }}:sha-${{ github.sha }}
+          build-args: GIT_SHA=${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=lab-05
+          cache-to: type=gha,mode=max,scope=lab-05
+
+  resolve:
+    name: Resolve digest
+    needs: build
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.digest.outputs.image }}
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - name: Pin the image and prove it can be pulled
+        id: digest
+        env:
+          REPO: ${{ needs.build.outputs.repo }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          IMAGE="${REPO}@${DIGEST}"
+          docker buildx imagetools inspect "$IMAGE"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "image for both environments: \`${IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  edge:
+    name: Front door
+    needs: resolve
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - id: cert
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with:
+          signer: https://grizik.tech
+
+      - id: state
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-state@v1
+        with:
+          login: ${{ steps.cert.outputs.login }}
+          state_name: lab-05-edge
+
+      - name: Clear the space
+        if: inputs.clear_space
+        run: docker ps -aq | xargs -r docker rm -f
+
+      - uses: ./.github/actions/terraform-deploy
+        with:
+          root: lab-05/edge
+          address: ${{ steps.state.outputs.address }}
+          lock_address: ${{ steps.state.outputs.lock_address }}
+          apply: ${{ github.event_name != 'pull_request' }}
+
+  integration:
+    name: Integration
+    needs: [resolve, edge]
+    runs-on: ubuntu-24.04
+    environment:
+      name: integration
+      url: https://grizik.tech/${{ github.repository_owner }}/integration/ready
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_image: ${{ needs.resolve.outputs.image }}
+      TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+      TF_VAR_app_secret: ${{ secrets.APP_SECRET }}
+      TF_VAR_cat_greeting: ${{ vars.CAT_GREETING }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - id: cert
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with:
+          signer: https://grizik.tech
+
+      - id: state
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-state@v1
+        with:
+          login: ${{ steps.cert.outputs.login }}
+          state_name: lab-05-integration
+
+      - uses: ./.github/actions/terraform-deploy
+        with:
+          root: lab-05/envs/integration
+          address: ${{ steps.state.outputs.address }}
+          lock_address: ${{ steps.state.outputs.lock_address }}
+          apply: ${{ github.event_name != 'pull_request' }}
+
+      - name: Integration answers with this digest
+        if: github.event_name != 'pull_request'
+        run: bash lab-05/check.sh "https://grizik.tech/${{ github.repository_owner }}/integration" "${{ needs.resolve.outputs.digest }}"
+
+  prod:
+    name: Prod
+    needs: [resolve, integration]
+    # prod's protection rule would stop even a plan, so a pull request never asks for it
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    environment:
+      name: prod
+      url: https://grizik.tech/${{ github.repository_owner }}/prod/ready
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_image: ${{ needs.resolve.outputs.image }}
+      TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+      TF_VAR_app_secret: ${{ secrets.APP_SECRET }}
+      TF_VAR_cat_greeting: ${{ vars.CAT_GREETING }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - id: cert
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with:
+          signer: https://grizik.tech
+
+      - id: state
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-state@v1
+        with:
+          login: ${{ steps.cert.outputs.login }}
+          state_name: lab-05-prod
+
+      - uses: ./.github/actions/terraform-deploy
+        with:
+          root: lab-05/envs/prod
+          address: ${{ steps.state.outputs.address }}
+          lock_address: ${{ steps.state.outputs.lock_address }}
+          apply: "true"
+
+      - name: Prod answers with this digest
+        run: bash lab-05/check.sh "https://grizik.tech/${{ github.repository_owner }}/prod" "${{ needs.resolve.outputs.digest }}"
