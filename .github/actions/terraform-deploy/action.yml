@@ -40,3 +40,9 @@ runs:
       shell: bash
       working-directory: ${{ inputs.root }}
       run: terraform apply -no-color tfplan
+
+    - name: second plan is empty
+      if: inputs.apply == 'true'
+      shell: bash
+      working-directory: ${{ inputs.root }}
+      run: terraform plan -no-color -detailed-exitcode
